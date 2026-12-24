@@ -3,6 +3,8 @@
 # Roles and regions come from the calling repo's Actions variables (set by mdg-infra-bootstrap).
 # Every env plans with a read-only role. Apply uses an admin role that only main can assume,
 # and applies exactly the saved plan. network and prd wait for approval on a GitHub issue first.
+# destroy: pass one env name, or "all", to tear down (approval per env). Nothing else runs then.
+# "all" goes in reverse order: prd, dev, network, shared-services.
 # Callers must grant: contents: read, id-token: write, issues: write.
 name: terraform
 
@@ -13,6 +15,10 @@ on:
         description: JSON list of the environments this repo has
         type: string
         default: '["shared-services","network","dev","prd"]'
+      destroy:
+        description: Environment to destroy, or "all". Empty means normal plan and apply.
+        type: string
+        default: ""
       terraform_version:
         type: string
         default: 1.17.3
@@ -23,7 +29,7 @@ on:
 
 jobs:
   shared-services:
-    if: ${{ contains(fromJSON(inputs.envs), 'shared-services') }}
+    if: ${{ inputs.destroy == '' && contains(fromJSON(inputs.envs), 'shared-services') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -37,6 +43,8 @@ jobs:
       PLAN_ROLE: ${{ vars.AWS_PLAN_ROLE_SHARED }}
       APPLY_ROLE: ${{ vars.AWS_ROLE_SHARED }}
       APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      NEEDS_APPROVAL: "false"
+      DESTROY: "false"
     defaults: &defaults
       run:
         working-directory: environments/${{ env.TF_ENV }}
@@ -71,13 +79,25 @@ jobs:
       - run: terraform fmt -check
       - run: terraform init -input=false
       - run: terraform validate
+      # Destroying the VPC would cut off any subnets that dev or prd still have in it
+      - name: check nothing still uses the network
+        if: env.DESTROY == 'true' && env.TF_ENV == 'network'
+        run: |
+          count=$(aws ec2 describe-subnets --filters Name=tag:Env,Values=dev,prd --query 'length(Subnets)' --output text)
+          if [ "$count" != "0" ]; then
+            echo "::error::$count dev/prd subnets still exist. Destroy dev and prd first."
+            exit 1
+          fi
+
       # The plan role cannot write to the state bucket, so it takes no lock.
       # Exit code 2 means there are changes to apply.
       - name: terraform plan
         id: plan
         run: |
+          mode=()
+          if [ "$DESTROY" = "true" ]; then mode=(-destroy); fi
           code=0
-          terraform plan -input=false -lock=false -detailed-exitcode -out=tfplan || code=$?
+          terraform plan ${mode[@]+"${mode[@]}"} -input=false -lock=false -detailed-exitcode -out=tfplan || code=$?
           case "$code" in
             0) echo "changes=false" >> "$GITHUB_OUTPUT" ;;
             2) echo "changes=true" >> "$GITHUB_OUTPUT" ;;
@@ -97,9 +117,11 @@ jobs:
             echo "::error::The PRD_APPROVERS variable is empty"
             exit 1
           fi
+          action=apply
+          if [ "$DESTROY" = "true" ]; then action=DESTROY; fi
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           issue_url=$(gh issue create --repo "$GITHUB_REPOSITORY" \
-            --title "Approve $TF_ENV apply (run $GITHUB_RUN_NUMBER)" \
+            --title "Approve $TF_ENV $action (run $GITHUB_RUN_NUMBER)" \
             --body "Review the plan in $run_url, then comment \`approve\` or \`deny\`. Approvers: $APPROVERS. Commit: $GITHUB_SHA. Waits $WAIT_MINUTES minutes.")
           number="${issue_url##*/}"
           echo "Waiting for approval: $issue_url"
@@ -133,7 +155,7 @@ jobs:
 
   network:
     needs: shared-services
-    if: ${{ !failure() && !cancelled() && contains(fromJSON(inputs.envs), 'network') }}
+    if: ${{ !failure() && !cancelled() && inputs.destroy == '' && contains(fromJSON(inputs.envs), 'network') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -149,12 +171,13 @@ jobs:
       APPLY_ROLE: ${{ vars.AWS_ROLE_DEV }}
       APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
       NEEDS_APPROVAL: "true" # shared with prd
+      DESTROY: "false"
     defaults: *defaults
     steps: *steps
 
   dev:
     needs: network
-    if: ${{ !failure() && !cancelled() && contains(fromJSON(inputs.envs), 'dev') }}
+    if: ${{ !failure() && !cancelled() && inputs.destroy == '' && contains(fromJSON(inputs.envs), 'dev') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -168,12 +191,14 @@ jobs:
       PLAN_ROLE: ${{ vars.AWS_PLAN_ROLE_DEV }}
       APPLY_ROLE: ${{ vars.AWS_ROLE_DEV }}
       APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      NEEDS_APPROVAL: "false"
+      DESTROY: "false"
     defaults: *defaults
     steps: *steps
 
   prd:
     needs: dev
-    if: ${{ !failure() && !cancelled() && contains(fromJSON(inputs.envs), 'prd') }}
+    if: ${{ !failure() && !cancelled() && inputs.destroy == '' && contains(fromJSON(inputs.envs), 'prd') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -189,5 +214,93 @@ jobs:
       APPLY_ROLE: ${{ vars.AWS_ROLE_PRD }}
       APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
       NEEDS_APPROVAL: "true"
+      DESTROY: "false"
+    defaults: *defaults
+    steps: *steps
+
+  destroy-prd:
+    if: ${{ (inputs.destroy == 'prd' || inputs.destroy == 'all') && contains(fromJSON(inputs.envs), 'prd') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    concurrency:
+      group: terraform-prd
+      cancel-in-progress: false
+    env:
+      TF_ENV: prd
+      TF_REGION: ${{ vars.AWS_REGION_PRD }}
+      PLAN_ROLE: ${{ vars.AWS_PLAN_ROLE_PRD }}
+      APPLY_ROLE: ${{ vars.AWS_ROLE_PRD }}
+      APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      NEEDS_APPROVAL: "true"
+      DESTROY: "true"
+    defaults: *defaults
+    steps: *steps
+
+  destroy-dev:
+    needs: destroy-prd
+    if: ${{ !failure() && !cancelled() && (inputs.destroy == 'dev' || inputs.destroy == 'all') && contains(fromJSON(inputs.envs), 'dev') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    concurrency:
+      group: terraform-dev
+      cancel-in-progress: false
+    env:
+      TF_ENV: dev
+      TF_REGION: ${{ vars.AWS_REGION_DEV }}
+      PLAN_ROLE: ${{ vars.AWS_PLAN_ROLE_DEV }}
+      APPLY_ROLE: ${{ vars.AWS_ROLE_DEV }}
+      APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      NEEDS_APPROVAL: "true"
+      DESTROY: "true"
+    defaults: *defaults
+    steps: *steps
+
+  destroy-network:
+    needs: destroy-dev
+    if: ${{ !failure() && !cancelled() && (inputs.destroy == 'network' || inputs.destroy == 'all') && contains(fromJSON(inputs.envs), 'network') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    concurrency:
+      group: terraform-network
+      cancel-in-progress: false
+    env:
+      TF_ENV: network
+      TF_REGION: ${{ vars.AWS_REGION_DEV }}
+      PLAN_ROLE: ${{ vars.AWS_PLAN_ROLE_DEV }}
+      APPLY_ROLE: ${{ vars.AWS_ROLE_DEV }}
+      APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      NEEDS_APPROVAL: "true"
+      DESTROY: "true"
+    defaults: *defaults
+    steps: *steps
+
+  destroy-shared-services:
+    needs: destroy-network
+    if: ${{ !failure() && !cancelled() && (inputs.destroy == 'shared-services' || inputs.destroy == 'all') && contains(fromJSON(inputs.envs), 'shared-services') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    concurrency:
+      group: terraform-shared-services
+      cancel-in-progress: false
+    env:
+      TF_ENV: shared-services
+      TF_REGION: ${{ vars.AWS_REGION_SHARED }}
+      PLAN_ROLE: ${{ vars.AWS_PLAN_ROLE_SHARED }}
+      APPLY_ROLE: ${{ vars.AWS_ROLE_SHARED }}
+      APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      NEEDS_APPROVAL: "true"
+      DESTROY: "true"
     defaults: *defaults
     steps: *steps
