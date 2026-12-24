@@ -1,7 +1,9 @@
 # The only Terraform workflow. Other repos call this file.
 # Order: shared-services, dev, prd. Each lives in environments/<env> of the calling repo.
 # Roles and regions come from the calling repo's Actions variables (set by mdg-infra-bootstrap).
-# Every env plans with a read-only role. Apply uses an admin role that only main can assume.
+# Every env plans with a read-only role. Apply uses an admin role that only main can assume,
+# and applies exactly the saved plan. prd waits for approval on a GitHub issue first.
+# Callers must grant: contents: read, id-token: write, issues: write.
 name: terraform
 
 on:
@@ -11,10 +13,6 @@ on:
         description: JSON list of the environments this repo has
         type: string
         default: '["shared-services","dev","prd"]'
-      apply_prd:
-        description: Apply prd (only takes effect on main)
-        type: boolean
-        default: false
       terraform_version:
         type: string
         default: 1.17.3
@@ -23,6 +21,9 @@ jobs:
   shared-services:
     if: ${{ contains(fromJSON(inputs.envs), 'shared-services') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     concurrency:
       group: terraform-shared-services
       cancel-in-progress: false
@@ -42,6 +43,7 @@ jobs:
       - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: ${{ inputs.terraform_version }}
+          terraform_wrapper: false # keeps the plan exit code
 
       - name: assume plan role
         uses: aws-actions/configure-aws-credentials@v6
@@ -52,26 +54,73 @@ jobs:
       - run: terraform fmt -check
       - run: terraform init -input=false
       - run: terraform validate
-      # The plan role cannot write to the state bucket, so it takes no lock
-      - run: terraform plan -input=false -lock=false
+      # The plan role cannot write to the state bucket, so it takes no lock.
+      # Exit code 2 means there are changes to apply.
+      - name: terraform plan
+        id: plan
+        run: |
+          code=0
+          terraform plan -input=false -lock=false -detailed-exitcode -out=tfplan || code=$?
+          case "$code" in
+            0) echo "changes=false" >> "$GITHUB_OUTPUT" ;;
+            2) echo "changes=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$code" ;;
+          esac
+
+      # Own script, so no third-party code runs in a job that can assume an admin role
+      - name: wait for approval
+        if: env.APPLY == 'true' && env.NEEDS_APPROVAL == 'true' && steps.plan.outputs.changes == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVERS: ${{ vars.PRD_APPROVERS }}
+          WAIT_MINUTES: "60"
+          POLL_SECONDS: "20"
+        run: |
+          if [ -z "$APPROVERS" ]; then
+            echo "::error::The PRD_APPROVERS variable is empty"
+            exit 1
+          fi
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          issue_url=$(gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "Approve $TF_ENV apply (run $GITHUB_RUN_NUMBER)" \
+            --body "Review the plan in $run_url, then comment \`approve\` or \`deny\`. Approvers: $APPROVERS. Commit: $GITHUB_SHA. Waits $WAIT_MINUTES minutes.")
+          number="${issue_url##*/}"
+          echo "Waiting for approval: $issue_url"
+
+          deadline=$((SECONDS + WAIT_MINUTES * 60))
+          answer=""
+          while [ -z "$answer" ] && [ "$SECONDS" -lt "$deadline" ]; do
+            sleep "$POLL_SECONDS"
+            answer=$(gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate \
+              --jq '.[] | [.user.login, (.body | ascii_downcase | gsub("\\s"; ""))] | @tsv' |
+              awk -F'\t' -v ok=",$APPROVERS," 'index(ok, "," $1 ",") && ($2 == "approve" || $2 == "deny") { print $2; exit }')
+          done
+
+          gh issue close "$number" --repo "$GITHUB_REPOSITORY" --comment "Result: ${answer:-timed out}"
+          if [ "$answer" != "approve" ]; then
+            echo "::error::Not approved: ${answer:-timed out}"
+            exit 1
+          fi
 
       - name: assume apply role
-        if: env.APPLY == 'true'
+        if: env.APPLY == 'true' && steps.plan.outputs.changes == 'true'
         uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ env.APPLY_ROLE }}
           aws-region: ${{ env.TF_REGION }}
 
+      # Applies the plan shown above; Terraform rejects it if the state has changed since
       - name: terraform apply
-        if: env.APPLY == 'true'
-        run: |
-          terraform plan -input=false -out=tfplan
-          terraform apply -input=false tfplan
+        if: env.APPLY == 'true' && steps.plan.outputs.changes == 'true'
+        run: terraform apply -input=false tfplan
 
   dev:
     needs: shared-services
     if: ${{ !failure() && !cancelled() && contains(fromJSON(inputs.envs), 'dev') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     concurrency:
       group: terraform-dev
       cancel-in-progress: false
@@ -88,6 +137,10 @@ jobs:
     needs: dev
     if: ${{ !failure() && !cancelled() && contains(fromJSON(inputs.envs), 'prd') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
     concurrency:
       group: terraform-prd
       cancel-in-progress: false
@@ -96,6 +149,7 @@ jobs:
       TF_REGION: ${{ vars.AWS_REGION_PRD }}
       PLAN_ROLE: ${{ vars.AWS_PLAN_ROLE_PRD }}
       APPLY_ROLE: ${{ vars.AWS_ROLE_PRD }}
-      APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.apply_prd }}
+      APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      NEEDS_APPROVAL: "true"
     defaults: *defaults
     steps: *steps
