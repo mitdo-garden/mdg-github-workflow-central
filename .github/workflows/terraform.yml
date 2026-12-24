@@ -1,10 +1,10 @@
 # The only Terraform workflow. Other repos call this file.
-# Order: shared-services, network, dev, prd. Each lives in environments/<env> of the calling repo.
+# Order: dev, then prd. Each lives in environments/<env> of the calling repo.
 # Roles and regions come from the calling repo's Actions variables (set by mdg-infra-bootstrap).
 # Every env plans with a read-only role. Apply uses an admin role that only main can assume,
-# and applies exactly the saved plan. network and prd wait for approval on a GitHub issue first.
+# and applies exactly the saved plan. prd waits for approval on a GitHub issue first.
 # destroy: pass one env name, or "all", to tear down (approval per env). Nothing else runs then.
-# "all" goes in reverse order: prd, dev, network, shared-services.
+# "all" goes in reverse order: prd, then dev.
 # Callers must grant: contents: read, id-token: write, issues: write.
 name: terraform
 
@@ -14,7 +14,7 @@ on:
       envs:
         description: JSON list of the environments this repo has
         type: string
-        default: '["shared-services","network","dev","prd"]'
+        default: '["dev","prd"]'
       destroy:
         description: Environment to destroy, or "all". Empty means normal plan and apply.
         type: string
@@ -28,20 +28,20 @@ on:
         required: false
 
 jobs:
-  shared-services:
-    if: ${{ inputs.destroy == '' && contains(fromJSON(inputs.envs), 'shared-services') }}
+  dev:
+    if: ${{ inputs.destroy == '' && contains(fromJSON(inputs.envs), 'dev') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     concurrency:
-      group: terraform-shared-services
+      group: terraform-dev
       cancel-in-progress: false
     env:
-      TF_ENV: shared-services
-      TF_REGION: ${{ vars.AWS_REGION_SHARED }}
-      PLAN_ROLE: ${{ vars.AWS_PLAN_ROLE_SHARED }}
-      APPLY_ROLE: ${{ vars.AWS_ROLE_SHARED }}
+      TF_ENV: dev
+      TF_REGION: ${{ vars.AWS_REGION_DEV }}
+      PLAN_ROLE: ${{ vars.AWS_PLAN_ROLE_DEV }}
+      APPLY_ROLE: ${{ vars.AWS_ROLE_DEV }}
       APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
       NEEDS_APPROVAL: "false"
       DESTROY: "false"
@@ -79,13 +79,13 @@ jobs:
       - run: terraform fmt -check
       - run: terraform init -input=false
       - run: terraform validate
-      # Destroying the VPC would cut off any subnets that dev or prd still have in it
-      - name: check nothing still uses the network
-        if: env.DESTROY == 'true' && env.TF_ENV == 'network'
+      # dev owns the VPC, so destroying it would cut off prd's subnets
+      - name: check prd no longer uses the VPC
+        if: env.DESTROY == 'true' && env.TF_ENV == 'dev'
         run: |
-          count=$(aws ec2 describe-subnets --filters Name=tag:Env,Values=dev,prd --query 'length(Subnets)' --output text)
+          count=$(aws ec2 describe-subnets --filters Name=tag:Env,Values=prd --query 'length(Subnets)' --output text)
           if [ "$count" != "0" ]; then
-            echo "::error::$count dev/prd subnets still exist. Destroy dev and prd first."
+            echo "::error::$count prd subnets still exist. Destroy prd first."
             exit 1
           fi
 
@@ -153,49 +153,6 @@ jobs:
         if: env.APPLY == 'true' && steps.plan.outputs.changes == 'true'
         run: terraform apply -input=false tfplan
 
-  network:
-    needs: shared-services
-    if: ${{ !failure() && !cancelled() && inputs.destroy == '' && contains(fromJSON(inputs.envs), 'network') }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-      issues: write
-    concurrency:
-      group: terraform-network
-      cancel-in-progress: false
-    env:
-      TF_ENV: network
-      TF_REGION: ${{ vars.AWS_REGION_DEV }}
-      PLAN_ROLE: ${{ vars.AWS_PLAN_ROLE_DEV }}
-      APPLY_ROLE: ${{ vars.AWS_ROLE_DEV }}
-      APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-      NEEDS_APPROVAL: "true" # shared with prd
-      DESTROY: "false"
-    defaults: *defaults
-    steps: *steps
-
-  dev:
-    needs: network
-    if: ${{ !failure() && !cancelled() && inputs.destroy == '' && contains(fromJSON(inputs.envs), 'dev') }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    concurrency:
-      group: terraform-dev
-      cancel-in-progress: false
-    env:
-      TF_ENV: dev
-      TF_REGION: ${{ vars.AWS_REGION_DEV }}
-      PLAN_ROLE: ${{ vars.AWS_PLAN_ROLE_DEV }}
-      APPLY_ROLE: ${{ vars.AWS_ROLE_DEV }}
-      APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-      NEEDS_APPROVAL: "false"
-      DESTROY: "false"
-    defaults: *defaults
-    steps: *steps
-
   prd:
     needs: dev
     if: ${{ !failure() && !cancelled() && inputs.destroy == '' && contains(fromJSON(inputs.envs), 'prd') }}
@@ -255,50 +212,6 @@ jobs:
       TF_REGION: ${{ vars.AWS_REGION_DEV }}
       PLAN_ROLE: ${{ vars.AWS_PLAN_ROLE_DEV }}
       APPLY_ROLE: ${{ vars.AWS_ROLE_DEV }}
-      APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-      NEEDS_APPROVAL: "true"
-      DESTROY: "true"
-    defaults: *defaults
-    steps: *steps
-
-  destroy-network:
-    needs: destroy-dev
-    if: ${{ !failure() && !cancelled() && (inputs.destroy == 'network' || inputs.destroy == 'all') && contains(fromJSON(inputs.envs), 'network') }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-      issues: write
-    concurrency:
-      group: terraform-network
-      cancel-in-progress: false
-    env:
-      TF_ENV: network
-      TF_REGION: ${{ vars.AWS_REGION_DEV }}
-      PLAN_ROLE: ${{ vars.AWS_PLAN_ROLE_DEV }}
-      APPLY_ROLE: ${{ vars.AWS_ROLE_DEV }}
-      APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-      NEEDS_APPROVAL: "true"
-      DESTROY: "true"
-    defaults: *defaults
-    steps: *steps
-
-  destroy-shared-services:
-    needs: destroy-network
-    if: ${{ !failure() && !cancelled() && (inputs.destroy == 'shared-services' || inputs.destroy == 'all') && contains(fromJSON(inputs.envs), 'shared-services') }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-      issues: write
-    concurrency:
-      group: terraform-shared-services
-      cancel-in-progress: false
-    env:
-      TF_ENV: shared-services
-      TF_REGION: ${{ vars.AWS_REGION_SHARED }}
-      PLAN_ROLE: ${{ vars.AWS_PLAN_ROLE_SHARED }}
-      APPLY_ROLE: ${{ vars.AWS_ROLE_SHARED }}
       APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
       NEEDS_APPROVAL: "true"
       DESTROY: "true"
