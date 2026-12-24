@@ -1,0 +1,101 @@
+# The only Terraform workflow. Other repos call this file.
+# Order: shared-services, dev, prd. Each lives in environments/<env> of the calling repo.
+# Roles and regions come from the calling repo's Actions variables (set by mdg-infra-bootstrap).
+# Every env plans with a read-only role. Apply uses an admin role that only main can assume.
+name: terraform
+
+on:
+  workflow_call:
+    inputs:
+      envs:
+        description: JSON list of the environments this repo has
+        type: string
+        default: '["shared-services","dev","prd"]'
+      apply_prd:
+        description: Apply prd (only takes effect on main)
+        type: boolean
+        default: false
+      terraform_version:
+        type: string
+        default: 1.17.3
+
+jobs:
+  shared-services:
+    if: ${{ contains(fromJSON(inputs.envs), 'shared-services') }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: terraform-shared-services
+      cancel-in-progress: false
+    env:
+      TF_ENV: shared-services
+      TF_REGION: ${{ vars.AWS_REGION_SHARED }}
+      PLAN_ROLE: ${{ vars.AWS_PLAN_ROLE_SHARED }}
+      APPLY_ROLE: ${{ vars.AWS_ROLE_SHARED }}
+      APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    defaults: &defaults
+      run:
+        working-directory: environments/${{ env.TF_ENV }}
+    # Defined once here and reused by dev and prd
+    steps: &steps
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ inputs.terraform_version }}
+
+      - name: assume plan role
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.PLAN_ROLE }}
+          aws-region: ${{ env.TF_REGION }}
+
+      - run: terraform fmt -check
+      - run: terraform init -input=false
+      - run: terraform validate
+      # The plan role cannot write to the state bucket, so it takes no lock
+      - run: terraform plan -input=false -lock=false
+
+      - name: assume apply role
+        if: env.APPLY == 'true'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.APPLY_ROLE }}
+          aws-region: ${{ env.TF_REGION }}
+
+      - name: terraform apply
+        if: env.APPLY == 'true'
+        run: |
+          terraform plan -input=false -out=tfplan
+          terraform apply -input=false tfplan
+
+  dev:
+    needs: shared-services
+    if: ${{ !failure() && !cancelled() && contains(fromJSON(inputs.envs), 'dev') }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: terraform-dev
+      cancel-in-progress: false
+    env:
+      TF_ENV: dev
+      TF_REGION: ${{ vars.AWS_REGION_DEV }}
+      PLAN_ROLE: ${{ vars.AWS_PLAN_ROLE_DEV }}
+      APPLY_ROLE: ${{ vars.AWS_ROLE_DEV }}
+      APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    defaults: *defaults
+    steps: *steps
+
+  prd:
+    needs: dev
+    if: ${{ !failure() && !cancelled() && contains(fromJSON(inputs.envs), 'prd') }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: terraform-prd
+      cancel-in-progress: false
+    env:
+      TF_ENV: prd
+      TF_REGION: ${{ vars.AWS_REGION_PRD }}
+      PLAN_ROLE: ${{ vars.AWS_PLAN_ROLE_PRD }}
+      APPLY_ROLE: ${{ vars.AWS_ROLE_PRD }}
+      APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.apply_prd }}
+    defaults: *defaults
+    steps: *steps
