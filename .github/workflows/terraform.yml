@@ -1,8 +1,8 @@
 # The only Terraform workflow. Other repos call this file.
-# Order: shared-services, dev, prd. Each lives in environments/<env> of the calling repo.
+# Order: shared-services, network, dev, prd. Each lives in environments/<env> of the calling repo.
 # Roles and regions come from the calling repo's Actions variables (set by mdg-infra-bootstrap).
 # Every env plans with a read-only role. Apply uses an admin role that only main can assume,
-# and applies exactly the saved plan. prd waits for approval on a GitHub issue first.
+# and applies exactly the saved plan. network and prd wait for approval on a GitHub issue first.
 # Callers must grant: contents: read, id-token: write, issues: write.
 name: terraform
 
@@ -12,10 +12,14 @@ on:
       envs:
         description: JSON list of the environments this repo has
         type: string
-        default: '["shared-services","dev","prd"]'
+        default: '["shared-services","network","dev","prd"]'
       terraform_version:
         type: string
         default: 1.17.3
+    secrets:
+      modules_ssh_key:
+        description: Deploy key with read access to mdg-infra-terraform-modules
+        required: false
 
 jobs:
   shared-services:
@@ -50,6 +54,19 @@ jobs:
         with:
           role-to-assume: ${{ env.PLAN_ROLE }}
           aws-region: ${{ env.TF_REGION }}
+
+      - name: access private modules
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SSH_KEY: ${{ secrets.modules_ssh_key }}
+        run: |
+          [ -n "$SSH_KEY" ] || exit 0
+          printf '%s\n' "$SSH_KEY" > "$RUNNER_TEMP/modules_key"
+          chmod 600 "$RUNNER_TEMP/modules_key"
+          gh api meta --jq '.ssh_keys[] | "github.com " + .' > "$RUNNER_TEMP/known_hosts"
+          echo "GIT_SSH_COMMAND=ssh -i $RUNNER_TEMP/modules_key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts" >> "$GITHUB_ENV"
+          repo="$GITHUB_REPOSITORY_OWNER/mdg-infra-terraform-modules"
+          git config --global "url.git@github.com:$repo.insteadOf" "https://github.com/$repo"
 
       - run: terraform fmt -check
       - run: terraform init -input=false
@@ -114,8 +131,29 @@ jobs:
         if: env.APPLY == 'true' && steps.plan.outputs.changes == 'true'
         run: terraform apply -input=false tfplan
 
-  dev:
+  network:
     needs: shared-services
+    if: ${{ !failure() && !cancelled() && contains(fromJSON(inputs.envs), 'network') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    concurrency:
+      group: terraform-network
+      cancel-in-progress: false
+    env:
+      TF_ENV: network
+      TF_REGION: ${{ vars.AWS_REGION_DEV }}
+      PLAN_ROLE: ${{ vars.AWS_PLAN_ROLE_DEV }}
+      APPLY_ROLE: ${{ vars.AWS_ROLE_DEV }}
+      APPLY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      NEEDS_APPROVAL: "true" # shared with prd
+    defaults: *defaults
+    steps: *steps
+
+  dev:
+    needs: network
     if: ${{ !failure() && !cancelled() && contains(fromJSON(inputs.envs), 'dev') }}
     runs-on: ubuntu-latest
     permissions:
