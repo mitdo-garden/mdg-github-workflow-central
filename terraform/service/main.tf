@@ -31,11 +31,12 @@ locals {
 }
 
 module "service" {
-  source = "git::https://github.com/mitdo-garden/mdg-infra-terraform-modules.git//ecs-service?ref=v0.10.0"
+  source = "git::https://github.com/mitdo-garden/mdg-infra-terraform-modules.git//ecs-service?ref=v0.12.0"
 
   service = var.service
   env     = var.env
   image   = var.image
+  cluster = try(local.config.cluster, "mitdo")
 
   port         = try(local.config.port, null)
   health_check = try(local.config.health_check, "/health")

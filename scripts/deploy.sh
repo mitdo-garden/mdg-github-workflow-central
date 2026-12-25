@@ -48,7 +48,7 @@ case "$1" in
     plan_service # again, now with the final output of infra/
     terraform -chdir="$service" apply -input=false tfplan
 
-    cluster="mdg-$TARGET-mitdo-cluster"
+    cluster="$(terraform -chdir="$service" output -raw cluster_arn)"
     echo "Waiting until $SERVICE $VERSION is running"
     aws ecs wait services-stable --cluster "$cluster" --services "$SERVICE"
     wanted="$(terraform -chdir="$service" output -raw task_definition_arn)"
