@@ -26,7 +26,7 @@ provider "aws" {
 
 locals {
   base   = yamldecode(file(var.config_file))
-  over   = try(local.base.environments[var.env], null) == null ? {} : local.base.environments[var.env]
+  over   = merge(try(local.base.environments[var.env], null), {}) # {} when the env is missing or blank
   config = merge(local.base, local.over)
 
   # no default: every service must choose its cluster
