@@ -28,6 +28,9 @@ locals {
   base   = yamldecode(file(var.config_file))
   over   = try(local.base.environments[var.env], null) == null ? {} : local.base.environments[var.env]
   config = merge(local.base, local.over)
+
+  # no default: every service must choose its cluster
+  cluster = try(local.config.cluster, null) == null ? "" : local.config.cluster
 }
 
 module "service" {
@@ -36,7 +39,7 @@ module "service" {
   service = var.service
   env     = var.env
   image   = var.image
-  cluster = try(local.config.cluster, "mitdo")
+  cluster = local.cluster
 
   port         = try(local.config.port, null)
   health_check = try(local.config.health_check, "/health")

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# plan or apply one service in one env: first its infra/ folder, then its ECS service.
+# plan or apply one service in one env: first its .infra/ folder, then its ECS service.
 # Input: PLATFORM SERVICE TARGET VERSION RUNNER_TEMP, and the service repo in ./app.
 set -euo pipefail
 
 get() { jq -er ".$1" "$PLATFORM/config.json"; }
 
-infra="$PWD/app/infra"
+infra="$PWD/app/.infra"
 service="$PLATFORM/terraform/service"
 infra_env="$RUNNER_TEMP/infra-env.tfvars.json"
 image="$(get shared.account).dkr.ecr.$(get shared.region).amazonaws.com/mdg/$SERVICE:$VERSION"
@@ -25,7 +25,7 @@ plan_infra() {
 }
 
 plan_service() {
-  # what infra/ gives to the app; empty before its first apply
+  # what .infra/ gives to the app; empty before its first apply
   terraform -chdir="$infra" output -json | jq '{infra_env: (.env.value // {})}' > "$infra_env"
   terraform -chdir="$service" plan -input=false -out=tfplan -var-file="$infra_env" \
     -var "service=$SERVICE" -var "env=$TARGET" -var "image=$image" -var "config_file=$PWD/app/service.yaml"
@@ -35,7 +35,7 @@ case "$1" in
   plan)
     init "$infra" infra
     init "$service" service
-    echo "::group::infra/ in $TARGET"; plan_infra; echo "::endgroup::"
+    echo "::group::.infra/ in $TARGET"; plan_infra; echo "::endgroup::"
     echo "::group::ECS service in $TARGET"; plan_service; echo "::endgroup::"
     # listed in the approval request
     for folder in "$infra" "$service"; do
@@ -45,7 +45,7 @@ case "$1" in
     ;;
   apply)
     terraform -chdir="$infra" apply -input=false tfplan
-    plan_service # again, now with the final output of infra/
+    plan_service # again, now with the final output of .infra/
     terraform -chdir="$service" apply -input=false tfplan
 
     cluster="$(terraform -chdir="$service" output -raw cluster_arn)"

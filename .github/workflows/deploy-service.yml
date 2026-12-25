@@ -105,14 +105,14 @@ jobs:
           terraform_version: 1.17.3
           terraform_wrapper: false # keeps the output clean
 
-      - name: check infra folder
+      - name: check .infra folder
         run: |
-          mkdir -p app/infra # optional in the service repo
+          mkdir -p app/.infra # optional in the service repo
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -q python-hcl2==8.3.0
-          "$RUNNER_TEMP/venv/bin/python" "$PLATFORM/scripts/check_infra.py" app/infra
+          "$RUNNER_TEMP/venv/bin/python" "$PLATFORM/scripts/check_infra.py" app/.infra
           if [ -L app/service.yaml ]; then echo "::error::service.yaml must be a file, not a link"; exit 1; fi
-          cp "$PLATFORM/terraform/infra-platform.tf" app/infra/platform.tf
+          cp "$PLATFORM/terraform/infra-platform.tf" app/.infra/platform.tf
 
       - name: access private modules
         env:

@@ -20,6 +20,6 @@ variable "config_file" {
 
 variable "infra_env" {
   type        = map(string)
-  description = "The env output of the service's infra folder"
+  description = "The env output of the service's .infra folder"
   default     = {}
 }

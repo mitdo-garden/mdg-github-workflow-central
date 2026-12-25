@@ -1,6 +1,6 @@
-"""Checks the infra/ folder of a service: only modules from mdg-infra-terraform-modules, nothing else.
+"""Checks the .infra/ folder of a service: only modules from mdg-infra-terraform-modules, nothing else.
 
-infra/ runs with the deploy role, also on pull requests, so it must not be able to run
+.infra/ runs with the deploy role, also on pull requests, so it must not be able to run
 commands or read files from the runner.
 """
 
@@ -59,5 +59,5 @@ def check_file(name, text):
 if __name__ == "__main__":
     problems = check(pathlib.Path(sys.argv[1]))
     for problem in problems:
-        print(f"::error::infra/{problem}")
+        print(f"::error::.infra/{problem}")
     sys.exit(1 if problems else 0)
