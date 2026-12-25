@@ -1,0 +1,7 @@
+{
+  "state_bucket": "mdg-org-terraform-infra-state-shared",
+  "prd_approvers": ["duyluu5196"],
+  "shared": { "account": "515048575106", "region": "ap-southeast-1" },
+  "dev": { "account": "276084501312", "region": "eu-central-1" },
+  "prd": { "account": "276084501312", "region": "eu-central-1" }
+}

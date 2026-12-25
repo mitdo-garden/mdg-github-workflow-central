@@ -1,0 +1,41 @@
+name: login
+description: Logs in to AWS for one service. Shared account as the profile "shared", the env as the default.
+
+inputs:
+  service:
+    required: true
+  env:
+    description: dev or prd. Empty means the shared account only.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - id: config
+      shell: bash
+      env:
+        SERVICE: ${{ inputs.service }}
+        TARGET: ${{ inputs.env }}
+      run: |
+        get() { jq -er ".$1" "$PLATFORM/config.json"; }
+        {
+          echo "shared_role=arn:aws:iam::$(get shared.account):role/mdg-$SERVICE-build"
+          echo "shared_region=$(get shared.region)"
+          if [ -n "$TARGET" ]; then
+            echo "env_role=arn:aws:iam::$(get "$TARGET.account"):role/mdg-$TARGET-$SERVICE-deploy"
+            echo "env_region=$(get "$TARGET.region")"
+          fi
+        } >> "$GITHUB_OUTPUT"
+
+    - uses: aws-actions/configure-aws-credentials@v6
+      with:
+        role-to-assume: ${{ steps.config.outputs.shared_role }}
+        aws-region: ${{ steps.config.outputs.shared_region }}
+        aws-profile: shared
+        overwrite-aws-profile: true
+
+    - if: inputs.env != ''
+      uses: aws-actions/configure-aws-credentials@v6
+      with:
+        role-to-assume: ${{ steps.config.outputs.env_role }}
+        aws-region: ${{ steps.config.outputs.env_region }}

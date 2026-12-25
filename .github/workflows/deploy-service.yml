@@ -1,0 +1,159 @@
+# Builds and deploys one service. Service repos call this file; the repo name is the service name.
+#   pull request          build, and show the plan for dev and prd
+#   push to main          build
+#   push of a tag 1.0.0   build, push the image to the shared ECR, deploy to dev
+#   manual run            deploy a version that is already in ECR to dev or prd (prd needs approval)
+# AWS roles trust only this file at tag v1, so repos cannot skip these steps.
+# Accounts, regions and approvers are in config.json.
+# Callers must grant: contents: read, id-token: write, issues: write.
+name: deploy-service
+
+on:
+  workflow_call:
+    secrets:
+      modules_ssh_key:
+        description: Deploy key with read access to mdg-infra-terraform-modules
+        required: true
+
+env:
+  SERVICE: ${{ github.event.repository.name }}
+
+jobs:
+  target:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.target.outputs.mode }}
+      envs: ${{ steps.target.outputs.envs }}
+      version: ${{ steps.target.outputs.version }}
+      publish: ${{ steps.target.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # to check that a tag is on main
+      - uses: mitdo-garden/mdg-github-workflow-central/actions/platform@v1
+      - id: target
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PR_NUMBER: ${{ github.event.number }}
+          INPUT_ENV: ${{ github.event.inputs.env }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: '"$PLATFORM/scripts/target.sh"'
+
+  build:
+    needs: target
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t app .
+
+      - uses: mitdo-garden/mdg-github-workflow-central/actions/platform@v1
+        if: needs.target.outputs.publish == 'true'
+      - uses: mitdo-garden/mdg-github-workflow-central/actions/login@v1
+        if: needs.target.outputs.publish == 'true'
+        with:
+          service: ${{ env.SERVICE }}
+      - name: push image
+        if: needs.target.outputs.publish == 'true'
+        env:
+          VERSION: ${{ needs.target.outputs.version }}
+          AWS_PROFILE: shared
+        run: |
+          region=$(jq -er .shared.region "$PLATFORM/config.json")
+          registry="$(jq -er .shared.account "$PLATFORM/config.json").dkr.ecr.$region.amazonaws.com"
+          if aws ecr describe-images --region "$region" --repository-name "mdg/$SERVICE" --image-ids "imageTag=$VERSION" >/dev/null 2>&1; then
+            if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then echo "$VERSION was already pushed"; exit 0; fi
+            echo "::error::Version $VERSION already exists. Use a new version."
+            exit 1
+          fi
+          aws ecr get-login-password --region "$region" | docker login -u AWS --password-stdin "$registry"
+          docker tag app "$registry/mdg/$SERVICE:$VERSION"
+          docker push "$registry/mdg/$SERVICE:$VERSION"
+
+  deploy:
+    needs: [target, build]
+    if: ${{ !failure() && !cancelled() && needs.target.outputs.envs != '[]' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        env: ${{ fromJSON(needs.target.outputs.envs) }}
+    concurrency:
+      group: deploy-${{ matrix.env }}
+      cancel-in-progress: false
+    env:
+      TARGET: ${{ matrix.env }}
+      VERSION: ${{ needs.target.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: app
+          persist-credentials: false
+      - uses: mitdo-garden/mdg-github-workflow-central/actions/platform@v1
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false # keeps the output clean
+
+      - name: check infra folder
+        run: |
+          mkdir -p app/infra # optional in the service repo
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q python-hcl2==8.3.0
+          "$RUNNER_TEMP/venv/bin/python" "$PLATFORM/scripts/check_infra.py" app/infra
+          if [ -L app/service.yaml ]; then echo "::error::service.yaml must be a file, not a link"; exit 1; fi
+          cp "$PLATFORM/terraform/infra-platform.tf" app/infra/platform.tf
+
+      - name: access private modules
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SSH_KEY: ${{ secrets.modules_ssh_key }}
+        run: |
+          printf '%s\n' "$SSH_KEY" > "$RUNNER_TEMP/modules_key"
+          chmod 600 "$RUNNER_TEMP/modules_key"
+          gh api meta --jq '.ssh_keys[] | "github.com " + .' > "$RUNNER_TEMP/known_hosts"
+          echo "GIT_SSH_COMMAND=ssh -i $RUNNER_TEMP/modules_key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts" >> "$GITHUB_ENV"
+          repo="$GITHUB_REPOSITORY_OWNER/mdg-infra-terraform-modules"
+          git config --global "url.git@github.com:$repo.insteadOf" "https://github.com/$repo"
+
+      - uses: mitdo-garden/mdg-github-workflow-central/actions/login@v1
+        with:
+          service: ${{ env.SERVICE }}
+          env: ${{ matrix.env }}
+
+      - name: check that the image exists
+        if: needs.target.outputs.mode == 'deploy'
+        run: |
+          aws ecr describe-images --profile shared --region "$(jq -er .shared.region "$PLATFORM/config.json")" \
+            --repository-name "mdg/$SERVICE" --image-ids "imageTag=$VERSION" --query 'imageDetails[0].imageTags' ||
+            { echo "::error::There is no image for version $VERSION"; exit 1; }
+
+      - name: plan
+        run: '"$PLATFORM/scripts/deploy.sh" plan'
+
+      - name: wait for approval
+        if: needs.target.outputs.mode == 'deploy' && matrix.env == 'prd'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: '"$PLATFORM/scripts/approve.sh"'
+
+      # the first login may have expired while waiting
+      - uses: mitdo-garden/mdg-github-workflow-central/actions/login@v1
+        if: needs.target.outputs.mode == 'deploy' && matrix.env == 'prd'
+        with:
+          service: ${{ env.SERVICE }}
+          env: ${{ matrix.env }}
+
+      - name: apply
+        if: needs.target.outputs.mode == 'deploy'
+        run: '"$PLATFORM/scripts/deploy.sh" apply'

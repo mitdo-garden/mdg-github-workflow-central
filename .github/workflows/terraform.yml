@@ -26,6 +26,9 @@ on:
       modules_ssh_key:
         description: Deploy key with read access to mdg-infra-terraform-modules
         required: false
+      platform_github_token:
+        description: Token for repos whose Terraform manages GitHub
+        required: false
 
 jobs:
   shared:
@@ -81,7 +84,7 @@ jobs:
       - run: terraform validate
       # dev owns the VPC, so destroying it would cut off prd's subnets
       - name: check prd no longer uses the VPC
-        if: env.DESTROY == 'true' && env.TF_ENV == 'shared'
+        if: env.DESTROY == 'true' && env.TF_ENV == 'dev'
         run: |
           count=$(aws ec2 describe-subnets --filters Name=tag:Env,Values=prd --query 'length(Subnets)' --output text)
           if [ "$count" != "0" ]; then
@@ -93,6 +96,8 @@ jobs:
       # Exit code 2 means there are changes to apply.
       - name: terraform plan
         id: plan
+        env:
+          GITHUB_TOKEN: ${{ secrets.platform_github_token }}
         run: |
           mode=()
           if [ "$DESTROY" = "true" ]; then mode=(-destroy); fi
@@ -151,6 +156,8 @@ jobs:
       # Applies the plan shown above; Terraform rejects it if the state has changed since
       - name: terraform apply
         if: env.APPLY == 'true' && steps.plan.outputs.changes == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.platform_github_token }}
         run: terraform apply -input=false tfplan
 
   dev:

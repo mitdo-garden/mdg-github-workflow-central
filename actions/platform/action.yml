@@ -1,0 +1,8 @@
+name: platform
+description: Makes the files of this repo (Terraform, scripts, config.json) available to the job as $PLATFORM
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "PLATFORM=$(cd "$GITHUB_ACTION_PATH/../.." && pwd)" >> "$GITHUB_ENV"

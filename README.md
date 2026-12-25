@@ -5,6 +5,9 @@ All reusable GitHub Actions workflows for `mitdo-garden`. Other repos only call 
 | Workflow | Purpose |
 | --- | --- |
 | `.github/workflows/terraform.yml` | Plan and apply Terraform environments with AWS OIDC |
+| `.github/workflows/deploy-service.yml` | Build and deploy one service to ECS |
+
+`config.json` holds the accounts, regions and prd approvers used by `deploy-service.yml`.
 
 Callers pin a tag (for example `@v1`). After a compatible change, move the tag;
 after a breaking change, create a new one (`v2`).
