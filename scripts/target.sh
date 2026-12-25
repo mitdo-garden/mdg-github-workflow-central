@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Decides from the GitHub event what to do. Run in the service repo.
-# Input: SERVICE EVENT REF PR_NUMBER INPUT_ENV INPUT_VERSION. Output: mode, envs, version, publish.
+# Input: SERVICE EVENT REF PR_NUMBER INPUT_ACTION INPUT_ENV INPUT_VERSION.
+# Output: mode (build, plan, deploy or destroy), envs, version, publish.
 set -euo pipefail
 
 fail() { echo "::error::$1"; exit 1; }
@@ -17,13 +18,22 @@ case "$EVENT:$REF" in
     version="${REF#refs/tags/}"
     check_version "$version"
     git merge-base --is-ancestor HEAD origin/main || fail "Tag $version is not on main. Merge first, then tag."
-    mode=deploy envs='["dev"]' publish=true ;;
+    mode=deploy envs='["dev","prd"]' publish=true ;;
   workflow_dispatch:refs/heads/main)
-    [[ "$INPUT_ENV" == dev || "$INPUT_ENV" == prd ]] || fail "Unknown env '$INPUT_ENV'"
-    version="$INPUT_VERSION"
-    check_version "$version"
-    mode=deploy envs="[\"$INPUT_ENV\"]" ;;
-  workflow_dispatch:*) fail "Start manual deploys from main" ;;
+    case "$INPUT_ENV" in
+      all) envs='["dev","prd"]' ;;
+      dev | prd) envs="[\"$INPUT_ENV\"]" ;;
+      *) fail "Unknown env '$INPUT_ENV'" ;;
+    esac
+    case "$INPUT_ACTION" in
+      deploy)
+        version="$INPUT_VERSION"
+        check_version "$version"
+        mode=deploy ;;
+      destroy) mode=destroy ;;
+      *) fail "Unknown action '$INPUT_ACTION'" ;;
+    esac ;;
+  workflow_dispatch:*) fail "Start manual runs from main" ;;
   *) fail "Nothing to do for $EVENT on $REF" ;;
 esac
 

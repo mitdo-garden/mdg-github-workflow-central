@@ -1,8 +1,11 @@
 # Builds and deploys one service. Service repos call this file; the repo name is the service name.
 #   pull request          build, and show the plan for dev and prd
 #   push to main          build
-#   push of a tag 1.0.0   build, push the image to the shared ECR, deploy to dev
-#   manual run            deploy a version that is already in ECR to dev or prd (prd needs approval)
+#   push of a tag 1.0.0   build, push the image to the shared ECR, deploy to dev, then to prd
+#   manual run, deploy    deploy a version that is already in ECR to dev, prd or both
+#   manual run, destroy   remove the service from dev, prd or both (prd first)
+# prd waits for approval on a GitHub issue. Destroying needs approval in every env.
+# Destroying keeps the repo, its images and its roles: those belong to mdg-infra-core.
 # AWS roles trust only this file at tag v1, so repos cannot skip these steps.
 # Accounts, regions and approvers are in config.json.
 # Callers must grant: contents: read, id-token: write, issues: write.
@@ -38,6 +41,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           PR_NUMBER: ${{ github.event.number }}
+          INPUT_ACTION: ${{ github.event.inputs.action }}
           INPUT_ENV: ${{ github.event.inputs.env }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
         run: '"$PLATFORM/scripts/target.sh"'
@@ -76,25 +80,24 @@ jobs:
           docker tag app "$registry/mdg/$SERVICE:$VERSION"
           docker push "$registry/mdg/$SERVICE:$VERSION"
 
-  deploy:
+  dev:
     needs: [target, build]
-    if: ${{ !failure() && !cancelled() && needs.target.outputs.envs != '[]' }}
+    if: ${{ !failure() && !cancelled() && needs.target.outputs.mode != 'destroy' && contains(fromJSON(needs.target.outputs.envs), 'dev') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
       issues: write
-    strategy:
-      fail-fast: false
-      matrix:
-        env: ${{ fromJSON(needs.target.outputs.envs) }}
     concurrency:
-      group: deploy-${{ matrix.env }}
+      group: deploy-dev
       cancel-in-progress: false
     env:
-      TARGET: ${{ matrix.env }}
+      TARGET: dev
+      MODE: ${{ needs.target.outputs.mode }}
       VERSION: ${{ needs.target.outputs.version }}
-    steps:
+      NEEDS_APPROVAL: "false"
+    # Defined once here and reused by the other jobs
+    steps: &steps
       - uses: actions/checkout@v7
         with:
           path: app
@@ -129,31 +132,92 @@ jobs:
       - uses: mitdo-garden/mdg-github-workflow-central/actions/login@v1
         with:
           service: ${{ env.SERVICE }}
-          env: ${{ matrix.env }}
+          env: ${{ env.TARGET }}
 
       - name: check that the image exists
-        if: needs.target.outputs.mode == 'deploy'
+        if: env.MODE == 'deploy'
         run: |
           aws ecr describe-images --profile shared --region "$(jq -er .shared.region "$PLATFORM/config.json")" \
             --repository-name "mdg/$SERVICE" --image-ids "imageTag=$VERSION" --query 'imageDetails[0].imageTags' ||
             { echo "::error::There is no image for version $VERSION"; exit 1; }
 
       - name: plan
-        run: '"$PLATFORM/scripts/deploy.sh" plan'
+        run: |
+          command=plan
+          if [ "$MODE" = destroy ]; then command=plan-destroy; fi
+          "$PLATFORM/scripts/deploy.sh" "$command"
 
       - name: wait for approval
-        if: needs.target.outputs.mode == 'deploy' && matrix.env == 'prd'
+        if: env.MODE != 'plan' && env.NEEDS_APPROVAL == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: '"$PLATFORM/scripts/approve.sh"'
 
       # the first login may have expired while waiting
       - uses: mitdo-garden/mdg-github-workflow-central/actions/login@v1
-        if: needs.target.outputs.mode == 'deploy' && matrix.env == 'prd'
+        if: env.MODE != 'plan' && env.NEEDS_APPROVAL == 'true'
         with:
           service: ${{ env.SERVICE }}
-          env: ${{ matrix.env }}
+          env: ${{ env.TARGET }}
 
       - name: apply
-        if: needs.target.outputs.mode == 'deploy'
+        if: env.MODE == 'deploy'
         run: '"$PLATFORM/scripts/deploy.sh" apply'
+
+      - name: destroy
+        if: env.MODE == 'destroy'
+        run: '"$PLATFORM/scripts/deploy.sh" destroy'
+
+  prd:
+    needs: [target, build, dev]
+    if: ${{ !failure() && !cancelled() && needs.target.outputs.mode != 'destroy' && contains(fromJSON(needs.target.outputs.envs), 'prd') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    concurrency:
+      group: deploy-prd
+      cancel-in-progress: false
+    env:
+      TARGET: prd
+      MODE: ${{ needs.target.outputs.mode }}
+      VERSION: ${{ needs.target.outputs.version }}
+      NEEDS_APPROVAL: "true"
+    steps: *steps
+
+  destroy-prd:
+    needs: [target]
+    if: ${{ !failure() && !cancelled() && needs.target.outputs.mode == 'destroy' && contains(fromJSON(needs.target.outputs.envs), 'prd') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    concurrency:
+      group: deploy-prd
+      cancel-in-progress: false
+    env:
+      TARGET: prd
+      MODE: ${{ needs.target.outputs.mode }}
+      VERSION: ${{ needs.target.outputs.version }}
+      NEEDS_APPROVAL: "true"
+    steps: *steps
+
+  destroy-dev:
+    needs: [target, destroy-prd]
+    if: ${{ !failure() && !cancelled() && needs.target.outputs.mode == 'destroy' && contains(fromJSON(needs.target.outputs.envs), 'dev') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    concurrency:
+      group: deploy-dev
+      cancel-in-progress: false
+    env:
+      TARGET: dev
+      MODE: ${{ needs.target.outputs.mode }}
+      VERSION: ${{ needs.target.outputs.version }}
+      NEEDS_APPROVAL: "true"
+    steps: *steps
