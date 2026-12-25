@@ -31,7 +31,7 @@ locals {
 }
 
 module "service" {
-  source = "git::https://github.com/mitdo-garden/mdg-infra-terraform-modules.git//ecs-service?ref=v0.8.0"
+  source = "git::https://github.com/mitdo-garden/mdg-infra-terraform-modules.git//ecs-service?ref=v0.10.0"
 
   service = var.service
   env     = var.env
@@ -39,10 +39,13 @@ module "service" {
 
   port         = try(local.config.port, null)
   health_check = try(local.config.health_check, "/health")
-  cpu          = try(local.config.cpu, 256)
-  memory       = try(local.config.memory, 512)
-  replicas     = try(local.config.replicas, 1)
-  secrets      = try(local.config.secrets, [])
+
+  container_health_check = try(local.config.container_health_check, null)
+
+  cpu      = try(local.config.cpu, 256)
+  memory   = try(local.config.memory, 512)
+  replicas = try(local.config.replicas, 1)
+  secrets  = try(local.config.secrets, [])
 
   environment = merge(
     try(local.base.env, {}),
