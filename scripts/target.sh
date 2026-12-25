@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Decides from the GitHub event what to do. Run in the service repo.
-# Input: SERVICE EVENT REF PR_NUMBER INPUT_ACTION INPUT_ENV INPUT_VERSION.
-# Output: mode (build, plan, deploy or destroy), envs, version, publish.
+# Input: SERVICE EVENT REF PR_NUMBER INPUT_ENV INPUT_VERSION.
+# Output: mode (build, plan or deploy), envs, version, publish.
 set -euo pipefail
 
 fail() { echo "::error::$1"; exit 1; }
@@ -25,14 +25,9 @@ case "$EVENT:$REF" in
       dev | prd) envs="[\"$INPUT_ENV\"]" ;;
       *) fail "Unknown env '$INPUT_ENV'" ;;
     esac
-    case "$INPUT_ACTION" in
-      deploy)
-        version="$INPUT_VERSION"
-        check_version "$version"
-        mode=deploy ;;
-      destroy) mode=destroy ;;
-      *) fail "Unknown action '$INPUT_ACTION'" ;;
-    esac ;;
+    version="$INPUT_VERSION"
+    check_version "$version"
+    mode=deploy ;;
   workflow_dispatch:*) fail "Start manual runs from main" ;;
   *) fail "Nothing to do for $EVENT on $REF" ;;
 esac

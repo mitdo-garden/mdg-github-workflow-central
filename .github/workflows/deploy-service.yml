@@ -2,10 +2,8 @@
 #   pull request          build, and show the plan for dev and prd
 #   push to main          build
 #   push of a tag 1.0.0   build, push the image to the shared ECR, deploy to dev, then to prd
-#   manual run, deploy    deploy a version that is already in ECR to dev, prd or both
-#   manual run, destroy   remove the service from dev, prd or both (prd first)
-# prd waits for approval on a GitHub issue. Destroying needs approval in every env.
-# Destroying keeps the repo, its images and its roles: those belong to mdg-infra-core.
+#   manual run            deploy a version that is already in ECR to dev, prd or both
+# prd waits for approval on a GitHub issue.
 # AWS roles trust only this file at tag v1, so repos cannot skip these steps.
 # Accounts, regions and approvers are in config.json.
 # Callers must grant: contents: read, id-token: write, issues: write.
@@ -41,7 +39,6 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           PR_NUMBER: ${{ github.event.number }}
-          INPUT_ACTION: ${{ github.event.inputs.action }}
           INPUT_ENV: ${{ github.event.inputs.env }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
         run: '"$PLATFORM/scripts/target.sh"'
@@ -82,7 +79,7 @@ jobs:
 
   dev:
     needs: [target, build]
-    if: ${{ !failure() && !cancelled() && needs.target.outputs.mode != 'destroy' && contains(fromJSON(needs.target.outputs.envs), 'dev') }}
+    if: ${{ !failure() && !cancelled() && contains(fromJSON(needs.target.outputs.envs), 'dev') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -142,20 +139,17 @@ jobs:
             { echo "::error::There is no image for version $VERSION"; exit 1; }
 
       - name: plan
-        run: |
-          command=plan
-          if [ "$MODE" = destroy ]; then command=plan-destroy; fi
-          "$PLATFORM/scripts/deploy.sh" "$command"
+        run: '"$PLATFORM/scripts/deploy.sh" plan'
 
       - name: wait for approval
-        if: env.MODE != 'plan' && env.NEEDS_APPROVAL == 'true'
+        if: env.MODE == 'deploy' && env.NEEDS_APPROVAL == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: '"$PLATFORM/scripts/approve.sh"'
 
       # the first login may have expired while waiting
       - uses: mitdo-garden/mdg-github-workflow-central/actions/login@v1
-        if: env.MODE != 'plan' && env.NEEDS_APPROVAL == 'true'
+        if: env.MODE == 'deploy' && env.NEEDS_APPROVAL == 'true'
         with:
           service: ${{ env.SERVICE }}
           env: ${{ env.TARGET }}
@@ -164,13 +158,9 @@ jobs:
         if: env.MODE == 'deploy'
         run: '"$PLATFORM/scripts/deploy.sh" apply'
 
-      - name: destroy
-        if: env.MODE == 'destroy'
-        run: '"$PLATFORM/scripts/deploy.sh" destroy'
-
   prd:
     needs: [target, build, dev]
-    if: ${{ !failure() && !cancelled() && needs.target.outputs.mode != 'destroy' && contains(fromJSON(needs.target.outputs.envs), 'prd') }}
+    if: ${{ !failure() && !cancelled() && contains(fromJSON(needs.target.outputs.envs), 'prd') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -181,42 +171,6 @@ jobs:
       cancel-in-progress: false
     env:
       TARGET: prd
-      MODE: ${{ needs.target.outputs.mode }}
-      VERSION: ${{ needs.target.outputs.version }}
-      NEEDS_APPROVAL: "true"
-    steps: *steps
-
-  destroy-prd:
-    needs: [target]
-    if: ${{ !failure() && !cancelled() && needs.target.outputs.mode == 'destroy' && contains(fromJSON(needs.target.outputs.envs), 'prd') }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-      issues: write
-    concurrency:
-      group: deploy-prd
-      cancel-in-progress: false
-    env:
-      TARGET: prd
-      MODE: ${{ needs.target.outputs.mode }}
-      VERSION: ${{ needs.target.outputs.version }}
-      NEEDS_APPROVAL: "true"
-    steps: *steps
-
-  destroy-dev:
-    needs: [target, destroy-prd]
-    if: ${{ !failure() && !cancelled() && needs.target.outputs.mode == 'destroy' && contains(fromJSON(needs.target.outputs.envs), 'dev') }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-      issues: write
-    concurrency:
-      group: deploy-dev
-      cancel-in-progress: false
-    env:
-      TARGET: dev
       MODE: ${{ needs.target.outputs.mode }}
       VERSION: ${{ needs.target.outputs.version }}
       NEEDS_APPROVAL: "true"

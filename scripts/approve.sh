@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Opens an issue and waits until an approver comments "approve" or "deny".
-# Input: PLATFORM SERVICE TARGET MODE VERSION GH_TOKEN RUNNER_TEMP.
+# Input: PLATFORM SERVICE TARGET VERSION GH_TOKEN RUNNER_TEMP.
 set -euo pipefail
 
 wait_minutes=60
@@ -12,9 +12,7 @@ run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 body="Review the plan in $run_url, then comment \`approve\` or \`deny\`. Approvers: $approvers. Waits $wait_minutes minutes."
 if [ -n "$deletes" ]; then body+=$'\n\n**This deletes or replaces:**\n'"$deletes"; fi
 
-title="Approve $SERVICE $VERSION in $TARGET"
-if [ "$MODE" = destroy ]; then title="Approve DESTROY of $SERVICE in $TARGET"; fi
-issue_url="$(gh issue create --repo "$GITHUB_REPOSITORY" --title "$title (run $GITHUB_RUN_NUMBER)" --body "$body")"
+issue_url="$(gh issue create --repo "$GITHUB_REPOSITORY" --title "Approve $SERVICE $VERSION in $TARGET (run $GITHUB_RUN_NUMBER)" --body "$body")"
 number="${issue_url##*/}"
 echo "Waiting for approval: $issue_url"
 

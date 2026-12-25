@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# plan, apply, plan-destroy or destroy one service in one env.
-# Creates its infra/ folder first, then its ECS service. Destroys in reverse order.
-# Input: PLATFORM SERVICE TARGET VERSION (not for destroy) RUNNER_TEMP, and the service repo in ./app.
+# plan or apply one service in one env: first its infra/ folder, then its ECS service.
+# Input: PLATFORM SERVICE TARGET VERSION RUNNER_TEMP, and the service repo in ./app.
 set -euo pipefail
 
 get() { jq -er ".$1" "$PLATFORM/config.json"; }
@@ -9,7 +8,7 @@ get() { jq -er ".$1" "$PLATFORM/config.json"; }
 infra="$PWD/app/infra"
 service="$PLATFORM/terraform/service"
 infra_env="$RUNNER_TEMP/infra-env.tfvars.json"
-image="$(get shared.account).dkr.ecr.$(get shared.region).amazonaws.com/mdg/$SERVICE:${VERSION:-none}"
+image="$(get shared.account).dkr.ecr.$(get shared.region).amazonaws.com/mdg/$SERVICE:$VERSION"
 
 init() { # folder, state name
   terraform -chdir="$1" init -input=false -reconfigure \
@@ -21,25 +20,23 @@ init() { # folder, state name
     -backend-config=use_lockfile=true
 }
 
-plan_infra() { # extra plan options
-  terraform -chdir="$infra" plan "$@" -input=false -out=tfplan -var "name=mdg-$TARGET-$SERVICE"
+plan_infra() {
+  terraform -chdir="$infra" plan -input=false -out=tfplan -var "name=mdg-$TARGET-$SERVICE"
 }
 
-plan_service() { # extra plan options
+plan_service() {
   # what infra/ gives to the app; empty before its first apply
   terraform -chdir="$infra" output -json | jq '{infra_env: (.env.value // {})}' > "$infra_env"
-  terraform -chdir="$service" plan "$@" -input=false -out=tfplan -var-file="$infra_env" \
+  terraform -chdir="$service" plan -input=false -out=tfplan -var-file="$infra_env" \
     -var "service=$SERVICE" -var "env=$TARGET" -var "image=$image" -var "config_file=$PWD/app/service.yaml"
 }
 
 case "$1" in
-  plan | plan-destroy)
-    options=()
-    if [ "$1" = plan-destroy ]; then options=(-destroy); fi
+  plan)
     init "$infra" infra
     init "$service" service
-    echo "::group::infra/ in $TARGET"; plan_infra ${options[@]+"${options[@]}"}; echo "::endgroup::"
-    echo "::group::ECS service in $TARGET"; plan_service ${options[@]+"${options[@]}"}; echo "::endgroup::"
+    echo "::group::infra/ in $TARGET"; plan_infra; echo "::endgroup::"
+    echo "::group::ECS service in $TARGET"; plan_service; echo "::endgroup::"
     # listed in the approval request
     for folder in "$infra" "$service"; do
       terraform -chdir="$folder" show -json tfplan |
@@ -62,11 +59,6 @@ case "$1" in
       exit 1
     fi
     echo "$SERVICE $VERSION is running in $TARGET"
-    ;;
-  destroy)
-    terraform -chdir="$service" apply -input=false tfplan
-    terraform -chdir="$infra" apply -input=false tfplan
-    echo "$SERVICE is removed from $TARGET"
     ;;
   *)
     echo "::error::Unknown command $1"
