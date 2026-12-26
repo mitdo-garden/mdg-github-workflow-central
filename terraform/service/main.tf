@@ -34,7 +34,7 @@ locals {
 }
 
 module "service" {
-  source = "git::https://github.com/mitdo-garden/mdg-infra-terraform-modules.git//ecs-service?ref=v0.14.0"
+  source = "git::https://github.com/mitdo-garden/mdg-infra-terraform-modules.git//ecs-service?ref=v0.15.0"
 
   service = var.service
   env     = var.env
