@@ -7,7 +7,7 @@
 # AWS roles trust only this file at tag v1, so repos cannot skip these steps.
 # Accounts, regions and approvers are in config.json.
 # Callers must grant: contents: read, id-token: write, issues: write.
-name: deploy-service
+name: deploy-ecs-service
 
 on:
   workflow_call:

@@ -12,8 +12,9 @@ import hcl2
 
 ALLOWED = {"module", "variable", "output", "locals"}
 SOURCE = re.compile(
-    r"git::https://github\.com/mitdo-garden/mdg-infra-terraform-modules\.git//[a-z0-9-]+\?ref=v\d+\.\d+\.\d+"
+    r"git::https://github\.com/mitdo-garden/mdg-infra-terraform-modules\.git//[a-z0-9-]+\?ref=(v\d+\.\d+\.\d+|\$\{var\.modules_version\})"
 )
+VERSION = re.compile(r"v\d+\.\d+\.\d+")
 FILE_FUNCTIONS = re.compile(r"\b(file\w*|templatefile)\s*\(")
 
 
@@ -48,6 +49,13 @@ def check_file(name, text):
         for kind in blocks
         if kind not in ALLOWED and not kind.startswith("__")
     ]
+    # may be used in a source, so it must be a released version too, not a branch
+    for variable in blocks.get("variable", []):
+        for label, body in variable.items():
+            if label.strip('"') == "modules_version":
+                version = str(body.get("default", "")).strip('"')
+                if not VERSION.fullmatch(version):
+                    errors.append(f"{name}: modules_version: default must be a version like v1.2.3, not {version}")
     for module in blocks.get("module", []):
         for label, body in module.items():
             source = str(body.get("source", "")).strip('"')

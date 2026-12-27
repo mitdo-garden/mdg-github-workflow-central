@@ -6,7 +6,7 @@
 # destroy: pass one env name, or "all", to tear down (approval per env). Nothing else runs then.
 # "all" goes in reverse order: prd, dev, then shared.
 # Callers must grant: contents: read, id-token: write, issues: write.
-name: terraform
+name: provision-infra-resources
 
 on:
   workflow_call:
