@@ -10,6 +10,10 @@ service="$PLATFORM/terraform/service"
 infra_env="$RUNNER_TEMP/infra-env.tfvars.json"
 image="$(get shared.account).dkr.ecr.$(get shared.region).amazonaws.com/mdg/$SERVICE:$VERSION"
 
+# both folders use the same AWS provider: download it once
+export TF_PLUGIN_CACHE_DIR="$RUNNER_TEMP/terraform-plugins" TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=true
+mkdir -p "$TF_PLUGIN_CACHE_DIR"
+
 init() { # folder, state name
   terraform -chdir="$1" init -input=false -reconfigure \
     -backend-config="bucket=$(get state_bucket)" \
@@ -31,28 +35,6 @@ plan_service() {
     -var "service=$SERVICE" -var "env=$TARGET" -var "image=$image" -var "config_file=$PWD/app/service.yaml"
 }
 
-# Waits until ECS has finished the deployment. When ECS gives up and has no older version to go back to,
-# starts the app again: a wrong secret can be corrected in Parameter Store while this runs.
-wait_for_service() { # cluster
-  local state running shown="" deadline=$((SECONDS + ${WAIT_MINUTES:-20} * 60))
-  while true; do
-    read -r state running < <(aws ecs describe-services --cluster "$1" --services "$SERVICE" --output text \
-      --query "services[0].[deployments[?status=='PRIMARY'].rolloutState | [0], runningCount]")
-    [ "$state" != COMPLETED ] || return 0
-    if [ "$SECONDS" -ge "$deadline" ]; then
-      echo "::error::$SERVICE $VERSION did not start in time. See the log group /mdg/$TARGET/$SERVICE. After the fix, choose \"Re-run failed jobs\"."
-      return 1
-    fi
-    if [ "$state" = FAILED ] && [ "$running" = 0 ]; then
-      [ -n "$shown" ] || echo "::warning::$SERVICE stops right after it starts. See the log group /mdg/$TARGET/$SERVICE. Trying again; if a secret is wrong, correct it now in Parameter Store."
-      shown=yes
-      echo "Starting $SERVICE $VERSION again"
-      aws ecs update-service --cluster "$1" --service "$SERVICE" --force-new-deployment --query service.status --output text > /dev/null
-    fi
-    sleep "${POLL_SECONDS:-15}"
-  done
-}
-
 case "$1" in
   plan)
     init "$infra" infra
@@ -71,16 +53,14 @@ case "$1" in
     terraform -chdir="$service" apply -input=false tfplan
 
     cluster="$(terraform -chdir="$service" output -raw cluster_arn)"
-    echo "Waiting until $SERVICE $VERSION is running"
-    wait_for_service "$cluster"
-    wanted="$(terraform -chdir="$service" output -raw task_definition_arn)"
-    running="$(aws ecs describe-services --cluster "$cluster" --services "$SERVICE" \
-      --query "services[0].deployments[?status=='PRIMARY'].taskDefinition | [0]" --output text)"
-    if [ "$running" != "$wanted" ]; then
-      echo "::error::$VERSION did not start, so ECS went back to the previous version. See the log group /mdg/$TARGET/$SERVICE."
-      exit 1
+    # Does not wait for the app to start. ECS goes back to the previous version by itself if it cannot start.
+    # If there was none to go back to, the service stays failed: running this again starts it once more.
+    state="$(aws ecs describe-services --cluster "$cluster" --services "$SERVICE" --output text \
+      --query "services[0].deployments[?status=='PRIMARY'].rolloutState | [0]")"
+    if [ "$state" = FAILED ]; then
+      aws ecs update-service --cluster "$cluster" --service "$SERVICE" --force-new-deployment --query service.status --output text > /dev/null
     fi
-    echo "$SERVICE $VERSION is running in $TARGET"
+    echo "::notice::$SERVICE $VERSION is starting in $TARGET. Check it in ECS, or in the log group /mdg/$TARGET/$SERVICE."
     ;;
   *)
     echo "::error::Unknown command $1"
