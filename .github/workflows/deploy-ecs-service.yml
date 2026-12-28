@@ -1,7 +1,7 @@
 # Builds and deploys one service. Service repos call this file; the repo name is the service name.
 #   pull request          build, and show the plan for dev and prd
-#   push to main          build
-#   push of a tag 1.0.0   build, push the image to the shared ECR, deploy to dev, then to prd
+#   push to main          build, and push the image to the shared ECR as sha-<commit>
+#   push of a tag 1.0.0   give that image the version, deploy to dev, then to prd
 #   manual run            deploy a version that is already in ECR to dev, prd or both
 # prd waits for approval on a GitHub issue.
 # AWS roles trust only this file at tag v1, so repos cannot skip these steps.
@@ -52,7 +52,9 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v7
-      - run: docker build -t app .
+      - name: build only
+        if: needs.target.outputs.publish != 'true'
+        run: docker build .
 
       - uses: mitdo-garden/mdg-github-workflow-central/actions/platform@v1
         if: needs.target.outputs.publish == 'true'
@@ -60,22 +62,11 @@ jobs:
         if: needs.target.outputs.publish == 'true'
         with:
           service: ${{ env.SERVICE }}
-      - name: push image
+      - name: publish image
         if: needs.target.outputs.publish == 'true'
         env:
           VERSION: ${{ needs.target.outputs.version }}
-          AWS_PROFILE: shared
-        run: |
-          region=$(jq -er .shared.region "$PLATFORM/config.json")
-          registry="$(jq -er .shared.account "$PLATFORM/config.json").dkr.ecr.$region.amazonaws.com"
-          if aws ecr describe-images --region "$region" --repository-name "mdg/$SERVICE" --image-ids "imageTag=$VERSION" >/dev/null 2>&1; then
-            if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then echo "$VERSION was already pushed"; exit 0; fi
-            echo "::error::Version $VERSION already exists. Use a new version."
-            exit 1
-          fi
-          aws ecr get-login-password --region "$region" | docker login -u AWS --password-stdin "$registry"
-          docker tag app "$registry/mdg/$SERVICE:$VERSION"
-          docker push "$registry/mdg/$SERVICE:$VERSION"
+        run: '"$PLATFORM/scripts/image.sh"'
 
   dev:
     needs: [target, build]

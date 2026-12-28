@@ -13,7 +13,7 @@ mode=build envs='[]' version='' publish=false
 case "$EVENT:$REF" in
   pull_request:*)
     mode=plan envs='["dev","prd"]' version="pr-$PR_NUMBER" ;;
-  push:refs/heads/main) ;;
+  push:refs/heads/main) publish=true ;;
   push:refs/tags/*)
     version="${REF#refs/tags/}"
     check_version "$version"
