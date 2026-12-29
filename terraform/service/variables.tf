@@ -23,3 +23,9 @@ variable "infra_env" {
   description = "The env output of the service's .infra folder"
   default     = {}
 }
+
+variable "secrets_arn" {
+  type        = string
+  description = "The secrets_arn output of the service's .infra folder: the secret with the values of its secrets"
+  default     = null
+}
