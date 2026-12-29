@@ -34,7 +34,7 @@ locals {
 }
 
 module "service" {
-  source = "git::https://github.com/mitdo-garden/mdg-infra-terraform-modules.git//ecs-service?ref=v0.21.0"
+  source = "git::https://github.com/mitdo-garden/mdg-infra-terraform-modules.git//ecs-service?ref=v0.15.0"
 
   service = var.service
   env     = var.env
@@ -51,8 +51,6 @@ module "service" {
   memory   = try(local.config.memory, 512)
   replicas = try(local.config.replicas, 1)
   secrets  = try(local.config.secrets, [])
-
-  secrets_arn = var.secrets_arn
 
   environment = merge(
     try(local.base.env, {}),

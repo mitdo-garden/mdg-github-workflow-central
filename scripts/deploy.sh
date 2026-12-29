@@ -30,7 +30,7 @@ plan_infra() {
 
 plan_service() {
   # what .infra/ gives to the app; empty before its first apply
-  terraform -chdir="$infra" output -json | jq '{infra_env: (.env.value // {}), secrets_arn: .secrets_arn.value}' > "$infra_env"
+  terraform -chdir="$infra" output -json | jq '{infra_env: (.env.value // {})}' > "$infra_env"
   terraform -chdir="$service" plan -input=false -out=tfplan -var-file="$infra_env" \
     -var "service=$SERVICE" -var "env=$TARGET" -var "image=$image" -var "config_file=$PWD/app/service.yaml"
 }
